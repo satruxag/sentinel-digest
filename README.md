@@ -70,13 +70,24 @@ Il container esegue la run ogni 24 ore. I digest finiscono in `./out/`.
 ### Senza Docker
 
 ```bash
+git clone https://github.com/satruxag/sentinel-digest.git
+cd sentinel-digest
 python3 -m venv .venv && . .venv/bin/activate
 pip install ".[yaml]"
+
+mkdir -p config                       # il clone NON include config/ (non è nel repo)
+cp examples/config.example.yaml config/config.yaml
+$EDITOR config/config.yaml            # metti le tue keyword
 
 sentinel-digest -c config/config.yaml doctor   # diagnostica + prova reale del filtro
 sentinel-digest -c config/config.yaml test     # verifica le fonti
 sentinel-digest -c config/config.yaml run      # esegui
 ```
+
+> **`doctor`/`test`/`run` senza `config/config.yaml` escono subito con
+> `errore: config non trovata`** (riprodotto il 04/12/2026): il file di
+> configurazione non è nel repo, va creato dall'esempio come sopra. L'errore
+> stampa da sé i due comandi da eseguire.
 
 ### Cron (una volta al giorno, 07:00)
 
