@@ -140,23 +140,75 @@ class WebhookNotifier(Notifier):
     def _chunks(self, text: str) -> list[str]:
         """Spezza il digest in blocchi che rispettano `max_len`.
 
-        Non basta tagliare sulle righe: un URL di bando con parametri di
-        tracciamento (le PA ne usano spesso di centinaia di caratteri) e' UNA
-        riga sola, piu' lunga del limite. Tagliando solo sui newline quel
-        blocco superava `max_len` (misurato: digest da 721 char, `max_len=100`
-        -> un chunk da 446) e Telegram rispondeva `message is too long`
-        facendo fallire la notifica. Inoltre il taglio ingenuo emetteva un
-        PRIMO chunk vuoto, inviato a vuoto. Qui: righe intere finche'
-        entrano, poi spezzatura forzata di quel che resta, senza mai emettere
-        blocchi vuoti ne' superare il limite.
+        Due vincoli, entrambi misurati su invii reali:
+
+        1. Un URL di bando con parametri di tracciamento (le PA ne usano di
+           centinaia di caratteri) e' UNA riga sola, piu' lunga del limite.
+           Tagliando solo sui newline quel blocco superava `max_len`
+           (misurato: digest da 721 char, `max_len=100` -> un chunk da 446)
+           e Telegram rispondeva `message is too long`, facendo fallire la
+           notifica. Inoltre il taglio ingenuo emetteva un PRIMO chunk vuoto.
+
+        2. Un digest e' fatto di schede separate da riga vuota (titolo, meta,
+           sommario, url, `match:`). Tagliando riga per riga al confine si
+           spezzava la scheda a meta': il messaggio successivo iniziava con
+           `   match: economia` o con l'URL orfano, senza il titolo a cui
+           riferirsi (osservato il 11/12/2026 su un invio reale, 40 schede
+           -> 4 messaggi; riprodotto in modo deterministico qui sotto).
+
+        Qui: si accumulano SCHEDE intere finche' entrano; solo una scheda
+        singola piu' lunga del limite viene poi spezzata riga per riga (e,
+        all'occorrenza, a caratteri), senza mai emettere blocchi vuoti ne'
+        superare il limite.
         """
         if self.max_len <= 0:
             return [text]
+
         out: list[str] = []
         cur = ""
+        for block in self._split_blocks(text):
+            if len(block) > self.max_len:
+                # La scheda da sola non entra: la si spezza riga per riga.
+                if cur:
+                    out.append(cur)
+                    cur = ""
+                out.extend(self._split_long_block(block))
+                continue
+            if len(cur) + len(block) > self.max_len:
+                out.append(cur)
+                cur = ""
+            cur += block
+        if cur or not out:
+            out.append(cur)
+        return out
+
+    @staticmethod
+    def _split_blocks(text: str) -> list[str]:
+        """Divide il digest in schede su riga vuota, conservando i separatori.
+
+        Ogni scheda include la propria riga vuota finale, cosi' la
+        ricomposizione dei chunk e' identica al testo di partenza. Un blocco
+        che da solo sfonda il limite resta comunque un blocco unico: lo
+        sminuzza il chiamante.
+        """
+        blocks: list[str] = []
+        cur: list[str] = []
         for line in text.splitlines(True):
-            # Una riga singola che da sola sfonda il limite: prima si svuota
-            # l'accumulatore, poi la si spezza in blocchi della dimensione giusta.
+            if line.strip() == "" and cur:
+                cur.append(line)
+                blocks.append("".join(cur))
+                cur = []
+            else:
+                cur.append(line)
+        if cur:
+            blocks.append("".join(cur))
+        return blocks
+
+    def _split_long_block(self, block: str) -> list[str]:
+        """Spezza una singola scheda troppo lunga: righe intere, poi caratteri."""
+        out: list[str] = []
+        cur = ""
+        for line in block.splitlines(True):
             while len(line) > self.max_len:
                 if cur:
                     out.append(cur)
@@ -167,7 +219,7 @@ class WebhookNotifier(Notifier):
                 out.append(cur)
                 cur = ""
             cur += line
-        if cur or not out:
+        if cur:
             out.append(cur)
         return out
 

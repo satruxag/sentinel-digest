@@ -171,3 +171,51 @@ def test_chunks_spezzatura_reale_del_digest():
 def test_chunks_testo_corto_resta_una_sola_parte():
     n = _chunker(3900)
     assert n._chunks("riga breve") == ["riga breve"]
+
+
+def test_chunks_non_spezza_una_scheda_dal_suo_titolo():
+    """Difetto del 11/12/2026 (invio reale, 40 schede -> 4 messaggi):
+
+    il taglio riga-per-riga spezzava la scheda a meta'. Il 2' messaggio
+    apriva con `   match: economia` orfano: una riga di dettaglio senza il
+    titolo del bando a cui si riferisce. Il lettore riceve un frammento che
+    non sa collegare a nulla.
+
+    Costruzione deterministica: schede da 5 righe (titolo/meta/sommario/url/
+    match) e `max_len=300`, che con il vecchio taglio riga-per-riga lasciava
+    `match:` in testa al chunk successivo (verificato: orfano a max_len 300
+    e 350, assente a 200/250/400).
+    """
+    items = []
+    for i in range(6):
+        it = Item(
+            source="ANSA Economia",
+            title=f"Bando {i}",
+            url=f"https://www.ansa.it/b/{i}",
+            summary="x" * 90,
+            published=T0,
+            region="Italia",
+        )
+        items.append(Match(item=it, score=1, hits=["economia", "bando"]))
+    txt = render_text(items, "e2e", T0)
+    n = _chunker(300)
+    chunks = n._chunks(txt)
+    assert len(chunks) > 1, "il test deve esercitare davvero la spezzatura"
+    for c in chunks:
+        prima = c.splitlines()[0].strip()
+        assert not prima.startswith(("match:", "http://", "https://")), (
+            f"chunk iniziato con riga orfana, senza titolo: {prima!r}"
+        )
+    assert "".join(chunks) == txt, "la ricomposizione deve essere identica (nessun char perso)"
+
+
+def test_chunks_scheda_molto_lunga_viene_comunque_limitata():
+    """Una scheda singola piu' lunga del limite va spezzata lo stesso."""
+    n = _chunker(100)
+    long_url = "https://pa.example.it/bando?id=" + "A" * 400
+    it = Item(source="Comune", title="Bando " + "x" * 120, url=long_url, published=T0)
+    txt = render_text([Match(item=it, score=1, hits=["bando"])], "p", T0)
+    chunks = n._chunks(txt)
+    assert all(len(c) <= 100 for c in chunks), f"chunk oltre limite: {[len(c) for c in chunks]}"
+    assert all(chunks), "nessun chunk vuoto"
+    assert "".join(chunks) == txt, "nessun carattere perso"
