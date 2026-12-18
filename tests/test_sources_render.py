@@ -219,3 +219,49 @@ def test_chunks_scheda_molto_lunga_viene_comunque_limitata():
     assert all(len(c) <= 100 for c in chunks), f"chunk oltre limite: {[len(c) for c in chunks]}"
     assert all(chunks), "nessun chunk vuoto"
     assert "".join(chunks) == txt, "nessun carattere perso"
+
+
+# --- regressione: titoli brevi della pagina indice non vanno persi ----------
+
+HTML_INDICE_REALE = """
+<html><body>
+  <nav><a href="/">Home</a></nav>
+  <ul class="elenco-bandi">
+    <li><a href="/it/bandi/2026/123">Bando contributi digitalizzazione PMI 2026</a></li>
+    <li><a href="https://altra.pa.it/avviso/9">Avviso di gara per servizi informatici</a></li>
+    <li><a href="/it/bandi/a/1">Bando 2026 per PMI</a></li>
+  </ul>
+</body></html>
+"""
+
+
+def test_html_css_titolo_sotto_40_char_non_sparisce():
+    """Difetto del 18/12/2026 (pagina indice reale servita su HTTP locale).
+
+    `_from_css` passava il testo del link a `_strip_html(..., clean=True)`, che
+    applica `_clean_summary`: quella scarta *qualsiasi* stringa sotto i 40
+    caratteri, perche' e' pensata per il sommario RSS (boilerplate), non per i
+    titoli. Effetto su una pagina indice PA vera: ogni bando con titolo corto
+    ("Avviso di gara...", "Bando 2026") svaniva in silenzio, senza errore.
+
+    Il test fissa il comportamento giusto: il titolo viene solo ripulito
+    dall'HTML, mai filtrato come se fosse un sommario.
+    """
+    src = HtmlListSource("Comune", {"url": "https://x.test/", "base_url": "https://x.test"})
+    items = src._from_css(HTML_INDICE_REALE, "https://x.test", 50)
+    urls = [i.url for i in items]
+    assert "https://altra.pa.it/avviso/9" in urls, (
+        "titolo di 38 char: spariva con _strip_html(clean=True) (soglia _clean_summary=40)"
+    )
+    assert "https://x.test/it/bandi/a/1" in urls, "titolo corto 'Bando 2026 per PMI' deve restare"
+    assert items[0].title == "Bando contributi digitalizzazione PMI 2026"
+
+
+def test_html_regex_titolo_sotto_40_char_non_sparisce():
+    """Stesso difetto in modalita' regex: `_strip_html(label)` era clean=True."""
+    pat = r'<a[^>]+href="(?P<url>[^"]+)"[^>]*>(?P<title>[^<]{2,200})</a>'
+    src = HtmlListSource("Comune", {"url": "https://x.test/", "base_url": "https://x.test"})
+    items = src._from_regex(HTML_INDICE_REALE, pat, "https://x.test", 50)
+    titoli = [i.title for i in items]
+    assert "Avviso di gara per servizi informatici" in titoli
+    assert "Bando 2026 per PMI" in titoli

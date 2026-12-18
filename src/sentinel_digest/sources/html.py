@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from ..models import Item, parse_date
+from ..models import Item
 from .base import Source, register
 from .rss import _strip_html
 
@@ -55,7 +55,7 @@ class HtmlListSource(Source):
             )
             if not href:
                 continue
-            title = _strip_html(label) or _strip_html(href)
+            title = _strip_html(label, clean=False) or _strip_html(href, clean=False)
             items.append(
                 Item(
                     source=self.name,
@@ -93,7 +93,7 @@ class HtmlListSource(Source):
 
             def handle_endtag(self, tag):
                 if tag == "a" and self._href is not None:
-                    text = _strip_html(" ".join(self._buf))
+                    text = _strip_html(" ".join(self._buf), clean=False)
                     if text and len(text) > 12:
                         self.links.append((self._href, text))
                     self._href = None

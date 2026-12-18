@@ -174,8 +174,13 @@ Per le PA che non hanno RSS, usa la pagina indice:
     kind: html
     url: "https://www.comune.example.it/bandi"
     base_url: "https://www.comune.example.it"
-    item_pattern: '<a[^>]+href="(?P<url>[^"]+)"[^>]*>(?P<title>[^<]{15,200})</a>'
+    item_pattern: '<a[^>]+href="(?P<url>(?!mailto:|javascript:|#)[^"]+)"[^>]*>(?P<title>[^<]{15,200})</a>'
 ```
+
+Il gruppo `(?P<url>...)` e' obbligatorio, `(?P<title>...)` opzionale. Il filtro
+`(?!mailto:|javascript:|#)` serve: senza, su una pagina indice reale il pattern
+acchiappa anche le email dell'ufficio (`mailto:`) e le ancore interne, e ti
+ritrovi un indirizzo di posta notificato come se fosse un bando.
 
 **Verifica sempre** con `sentinel-digest test` prima di affidarti a una fonte: un endpoint morto viene saltato senza rompere la run, ma meglio saperlo.
 

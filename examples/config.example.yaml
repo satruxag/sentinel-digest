@@ -51,7 +51,7 @@ sources:
   # - name: "Portale gare"
   #   kind: html
   #   url: "https://example.gare.it/bandi"
-  #   item_pattern: '<a[^>]+href="(?P<url>[^"]+)"[^>]*>(?P<title>[^<]{15,200})</a>'
+  #   item_pattern: '<a[^>]+href="(?P<url>(?!mailto:|javascript:|#)[^"]+)"[^>]*>(?P<title>[^<]{15,200})</a>'
 
 # --- filtro --------------------------------------------------------------
 filter:
