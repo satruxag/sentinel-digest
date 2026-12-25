@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import smtplib
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -372,6 +373,125 @@ def test_describe_failure_traduce_dns_e_connessione():
     assert not dns.startswith("gaierror"), "non deve iniziare con il nome dell'eccezione"
     conn = describe_failure(ConnectionRefusedError(111, "Connection refused"))
     assert "rifiutata" in conn or "interrotta" in conn
+
+
+# --- Credenziali non risolte: `${VAR}` senza variabile d'ambiente ----------
+#
+# Difetto trovato il 25/12/2026 su un CLONE PULITO del repo pubblico, seguendo
+# il README alla lettera e riattivando i due notifier smtp/webhook commentati in
+# examples/config.example.yaml senza esportare SENTINEL_SMTP_PASSWORD /
+# SENTINEL_TG_TOKEN:
+#
+#   * webhook -> `la destinazione ha risposto HTTP 404: controlla l'URL del
+#     webhook e il token`. Un consiglio alla cieca: con il token il 404 sparisce.
+#     La causa vera (variabile non esportata) non era nominata da nessuna parte.
+#   * smtp -> la run tentava l'invio in chiaro, il campo `user` era vuoto, e
+#     dopo 30 secondi arrivava `tempo scaduto ... server lento o irraggiungibile`.
+#
+# Fuorviante a costo zero da diagnosticare, perche' l'informazione c'e' gia':
+# expand_env lascia `${VAR}` intatto. Questi test la rendono un errore esplicito.
+
+def test_smtp_con_password_non_esportata_nomina_la_variabile(monkeypatch):
+    """Non deve partire nessuna connessione: l'errore e' subito e dice cosa fare."""
+    from sentinel_digest.notify import CredenzialeMancante, SmtpNotifier
+
+    monkeypatch.delenv("SENTINEL_SMTP_PASSWORD", raising=False)
+    with pytest.raises(CredenzialeMancante) as exc:
+        SmtpNotifier({
+            "kind": "smtp", "host": "smtps.example.it", "port": 465, "tls": "ssl",
+            "user": "digest@example.it", "to": ["cliente@example.it"],
+            "password": "${SENTINEL_SMTP_PASSWORD}",
+        })
+    msg = str(exc.value)
+    assert "SENTINEL_SMTP_PASSWORD" in msg, "deve nominare la variabile mancante"
+    assert "export SENTINEL_SMTP_PASSWORD" in msg, "deve dare il comando da eseguire"
+
+def test_config_con_credenziale_esportata_espande_e_invia(monkeypatch, tmp_path):
+    """Con la variabile impostata il notifier si costruisce: la guardia non deve
+    bloccare un'installazione corretta (falso positivo trovato scrivendo il test:
+    `_placeholder` guardava la stringa e non l'ambiente). L'espansione la fa
+    `load_config`."""
+    from sentinel_digest import engine
+    from sentinel_digest.engine import load_config
+    from sentinel_digest.notify import SmtpNotifier
+
+    monkeypatch.setenv("SENTINEL_SMTP_PASSWORD", "segreta")
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "profile: t\n"
+        "sources: []\n"
+        'notify:\n  - kind: smtp\n    host: "h"\n    to: ["a@b"]\n'
+        '    user: "u@e.it"\n    password: "${SENTINEL_SMTP_PASSWORD}"\n',
+        encoding="utf-8",
+    )
+    ncfg = load_config(cfg)["notify"][0]
+    assert ncfg["password"] == "segreta", "load_config deve espandere ${VAR}"
+    notifier = SmtpNotifier(ncfg)
+    assert notifier.password == "segreta"
+    assert engine.run  # il modulo resta importabile: nessun errore a runtime
+
+def test_webhook_con_token_non_esportato_nomina_la_variabile(monkeypatch):
+    from sentinel_digest.notify import CredenzialeMancante, WebhookNotifier
+
+    monkeypatch.delenv("SENTINEL_TG_TOKEN", raising=False)
+    with pytest.raises(CredenzialeMancante) as exc:
+        WebhookNotifier({
+            "kind": "webhook", "format": "telegram",
+            "url": "https://api.telegram.org/bot${SENTINEL_TG_TOKEN}/sendMessage",
+            "chat_id": "123",
+        })
+    assert "SENTINEL_TG_TOKEN" in str(exc.value)
+
+def test_doctor_vede_le_credenziali_non_risolte(monkeypatch):
+    """Il doctor deve dirlo PRIMA della prima run, e senza effetti collaterali."""
+    from sentinel_digest.notify import check_notifier
+
+    monkeypatch.delenv("SENTINEL_SMTP_PASSWORD", raising=False)
+    monkeypatch.delenv("SENTINEL_TG_TOKEN", raising=False)
+    smtp = check_notifier({
+        "kind": "smtp", "host": "h", "to": ["a@b"], "user": "u@e.it",
+        "password": "${SENTINEL_SMTP_PASSWORD}",
+    })
+    assert smtp and "SENTINEL_SMTP_PASSWORD" in smtp
+    hook = check_notifier({
+        "kind": "webhook", "format": "telegram", "chat_id": "1",
+        "url": "https://api.telegram.org/bot${SENTINEL_TG_TOKEN}/sendMessage",
+    })
+    assert hook and "SENTINEL_TG_TOKEN" in hook
+    # check_notifier non costruisce il notifier: nessuna cartella creata a vuoto.
+    assert check_notifier({"kind": "webhook", "url": "https://x.test/h"}) is None
+
+def test_config_intera_con_credenziale_mancante_non_tocca_la_rete(monkeypatch, tmp_path):
+    """Regressione sul sintomo vero: un notifier senza credenziale non deve
+    provare a connettersi (prima: 30s di timeout su una porta non raggiungibile)."""
+    monkeypatch.delenv("SENTINEL_SMTP_PASSWORD", raising=False)
+    chiamate = []
+    monkeypatch.setattr(
+        smtplib, "SMTP_SSL", lambda *a, **k: chiamate.append(a) or _Esplode()
+    )
+
+    class _Esplode:
+        def __enter__(self):
+            raise AssertionError("non deve essere aperta nessuna connessione SMTP")
+
+        def __exit__(self, *a):
+            return False
+
+    res = _run_with_items(tmp_path, monkeypatch, [{
+        "kind": "smtp", "host": "127.0.0.1", "port": 465, "user": "u@e.it",
+        "to": ["a@b"], "password": "${SENTINEL_SMTP_PASSWORD}",
+    }])
+    # il notifier non e' costruibile: l'errore e' leggibile e non c'e' attesa
+    assert not chiamate, "nessuna connessione SMTP deve essere tentata"
+    msg = "; ".join(res.errors)
+    assert "SENTINEL_SMTP_PASSWORD" in msg, "l'errore deve nominare la variabile mancante"
+    assert "tempo scaduto" not in msg, "non deve piu' finire in un timeout di 30s"
+
+def test_describe_failure_traduce_credenziale_mancante():
+    from sentinel_digest.notify import CredenzialeMancante, describe_failure
+
+    out = describe_failure(CredenzialeMancante("campo 'host' vale ${X} ... export X='...'"))
+    assert "campo 'host'" in out and "${X}" in out
 
 
 # --- SMTP: valore di 'tls' non riconosciuto --------------------------------

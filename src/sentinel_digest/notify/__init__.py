@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import smtplib
 import socket
 import ssl
@@ -53,6 +55,44 @@ class StdoutNotifier(Notifier):
 # config: `_TLS_MODES` e' l'unico posto da toccare.
 _TLS_MODES = ("auto", "ssl", "starttls", "plain", "none")
 
+# Marcatori di sostituzione non risolta: `expand_env` lascia il testo `${VAR}`
+# cosi' com'e' quando la variabile d'ambiente non esiste. Un segnaposto interno
+# all'URL (endpoint, non campo a se') non e' distinguibile da un URL sbagliato:
+# senza questo controllo finiva in un errore che consigliava di cambiare un URL
+# che era giusto (verificato su clone pulito: `ha risposto HTTP 404: controlla
+# l'URL del webhook e il token` con `bot${SENTINEL_TG_TOKEN}` nell'URL).
+def _placeholder(v) -> str | None:
+    """Ritorna il nome della variabile d'ambiente non risolta, se c'e'.
+
+    Solo per il valore INTERO `${VAR}` ("questa credenziale non e' impostata");
+    un `${VAR}` dentro un testo piu' lungo non e' una credenziale assente ma un
+    pezzo di URL/password e va cercato nel posto in cui si usa.
+
+    La variabile deve essere ASSENTE dall'ambiente: `load_config` espande gia'
+    `${VAR}` leggendo `os.environ`, quindi un `${VAR}` che arriva fin qui e' la
+    prova che la variabile non esiste, e un notifier costruito a mano (test, API
+    Python) con la variabile invece impostata non deve essere rifiutato. Senza
+    questo controllo si sarebbe bloccata un'installazione corretta dicendo
+    "esportala" a una variabile gia' esportata (misurato sul caso di test).
+    """
+    if not isinstance(v, str):
+        return None
+    m = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", v.strip())
+    if not m:
+        return None
+    return m.group(1) if m.group(1) not in os.environ else None
+
+
+class CredenzialeMancante(ValueError):
+    """Un campo della config punta a `${VAR}` e quella variabile non e' impostata.
+
+    Prima questo caso non si vedeva: la run non trovava `user:` vuoto e tentava
+    comunque una connessione senza autenticazione, che finiva in un timeout di
+    30 secondi ("tempo scaduto nel contatto della destinazione") e su una porta
+    non raggiungibile ne faceva perdere 30 anche col credential corretto
+    (misurato il 25/12/2026 su un clone pulito, con l'esempio del README).
+    """
+
 
 class SmtpNotifier(Notifier):
     """SMTP con TLS implicito (465), STARTTLS (587), o senza cifratura.
@@ -75,6 +115,21 @@ class SmtpNotifier(Notifier):
         self.password = cfg.get("password") or ""
         self.sender = cfg.get("from") or self.user
         self.to = cfg["to"] if isinstance(cfg["to"], list) else [cfg["to"]]
+        # `${SENTINEL_SMTP_PASSWORD}` non impostata restava la stringa letterale:
+        # o si inviava quella come password (e il server rispondeva "credenziali
+        # rifiutate", parole che non esistono da nessuna parte nella config) o,
+        # con `user` vuoto, si tentava l'invio in chiaro senza autenticazione
+        # fino al timeout. Qui si dice subito quale variabile manca.
+        for campo in ("user", "password"):
+            var = _placeholder(cfg.get(campo))
+            if var:
+                raise CredenzialeMancante(
+                    f"campo '{campo}' di questa voce smtp vale ${{{var}}}, ma la variabile "
+                    f"d'ambiente {var} non e' impostata: la run invierebbe la stringa "
+                    f"'${{{var}}}' come valore, oppure (se anche 'user' e' vuoto) tenterebbe "
+                    "l'invio senza autenticazione. Esportala:\n"
+                    f"    export {var}='...'"
+                )
         # `tls` puo' arrivare da YAML scritto a mano: normalizza case e spazi
         # (" SSL " -> ssl). Un valore vuoto o assente resta "auto".
         grezzo = str(cfg.get("tls") or "auto").strip().lower()
@@ -136,6 +191,29 @@ class WebhookNotifier(Notifier):
         self.chat_id = cfg.get("chat_id")
         self.max_len = int(cfg.get("max_len", 3900))
         self.user_agent = cfg.get("user_agent", "SentinelDigest/0.1")
+        # `${VAR}` dentro l'URL: espansione non avvenuta -> si sta per chiamare
+        # un endpoint sbagliato. Un endpoint inesistente fa rispondere 404, e
+        # l'errore generico diceva "controlla l'URL del webhook e il token": un
+        # consiglio alla cieca su un URL che era corretto (verificato il
+        # 25/12/2026). Qui si nomina la variabile da impostare.
+        mancanti = [
+            v for v in re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", self.url)
+            if v not in os.environ
+        ]
+        if mancanti:
+            raise CredenzialeMancante(
+                f"l'URL di questa voce webhook contiene ${{{mancanti[0]}}}, ma la variabile "
+                f"d'ambiente {mancanti[0]} non e' impostata: l'invio finirebbe su un "
+                "endpoint inesistente. Esportala:\n"
+                f"    export {mancanti[0]}='...'"
+            )
+        var_chat = _placeholder(self.chat_id)
+        if var_chat:
+            raise CredenzialeMancante(
+                f"campo 'chat_id' di questa voce webhook vale ${{{var_chat}}}, ma la "
+                f"variabile d'ambiente {var_chat} non e' impostata. Esportala:\n"
+                f"    export {var_chat}='...'"
+            )
 
     def _chunks(self, text: str) -> list[str]:
         """Spezza il digest in blocchi che rispettano `max_len`.
@@ -304,6 +382,8 @@ def describe_failure(exc: BaseException) -> str:
         return f"errore SMTP: {exc}"
     if isinstance(exc, OSError):
         return f"errore di rete: {exc}"
+    if isinstance(exc, CredenzialeMancante):
+        return str(exc)
     if isinstance(exc, ValueError):
         return str(exc)
     return f"{name}: {exc}"
@@ -337,6 +417,30 @@ def check_notifier(cfg: dict) -> str | None:
     mancanti = [k for k in REQUIRED_FIELDS.get(kind, ()) if not cfg.get(k)]
     if mancanti:
         return f"mancano i campi obbligatori: {', '.join(mancanti)}"
+    # Credenziali non risolte. Qui si valida senza costruire il notifier: il
+    # doctor non deve creare la cartella di `folder` ne' connettersi a un URL.
+    if kind == "smtp":
+        for campo in ("host", "user", "password"):
+            var = _placeholder(cfg.get(campo))
+            if var:
+                return f"campo '{campo}' vale ${{{var}}} ma la variabile d'ambiente {var} non e' impostata (export {var}='...')"
+    if kind == "webhook":
+        var = None
+        for campo in ("url", "chat_id"):
+            valore = cfg.get(campo)
+            if campo == "url" and isinstance(valore, str):
+                trovate = [
+                    v for v in re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", valore)
+                    if v not in os.environ
+                ]
+                if trovate:
+                    var, campo = trovate[0], "url"
+                    break
+            var = _placeholder(valore)
+            if var:
+                break
+        if var:
+            return f"campo '{campo}' contiene ${{{var}}} ma la variabile d'ambiente {var} non e' impostata (export {var}='...')"
     return None
 
 
@@ -351,6 +455,7 @@ def build_notifier(cfg: dict) -> Notifier:
 __all__ = [
     "NOTIFIERS",
     "REQUIRED_FIELDS",
+    "CredenzialeMancante",
     "FolderNotifier",
     "Notifier",
     "SmtpNotifier",
