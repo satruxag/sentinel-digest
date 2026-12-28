@@ -221,6 +221,38 @@ Gli endpoint in `examples/config.example.yaml` sono testati e funzionanti
 
 ### Fonti che pubblicano bandi (non solo notizie)
 
+**La fonte migliore oggi è il catalogo open data del MIMIT** — non un feed RSS.
+Dal 3/11/2026 il portale `incentivi.gov.it` è stato sostituito da **Incentivi
+Italia** (`incentivitalia.gov.it`), che pubblica l'intero catalogo come open
+data (licenza **CC BY 4.0**). Il tipo di fonte è già incluso:
+
+```yaml
+sources:
+  - name: "incentivitalia-open-data"
+    kind: incentivitalia
+    url: "https://www.incentivitalia.gov.it/open-data/incentivi/OpenData_Incentivi.json"
+    cache_path: data/cache/OpenData_Incentivi.json   # ~30 MB: evita di riscaricarlo
+    cache_ttl_hours: 12
+    only_open: true      # solo bandi aperti in corso
+```
+
+Verificato il 28/12/2026: **HTTP 200**, **30,5 MB**, **6.305 record**, **561
+incentivi aperti**, **265 in scadenza entro 90 giorni**, 21 regioni coperte.
+Campi utili: `Titolo`, `Descrizione`, `Data_apertura`, `Data_chiusura`,
+`Regioni`, `Codici_ATECO`, `Soggetto_Concedente`, `Stanziamento_incentivo`,
+`Costi_Ammessi`, `Link_istituzionale`, `Gazzetta_ufficiale`.
+
+Una run reale su questa fonte (profilo keyword `bandi-italia`):
+
+```
+profilo=bandi-italia scaricati=561 filtrati=396 nuovi=18 notificati=18 errori=0
+```
+
+Config pronta: `examples/config.incentivitalia.example.yaml`.
+Se pubblichi i dati derivati, **cita la fonte**: "Ministero delle Imprese e del
+Made in Italy — Sistema Incentivi Italia", licenza CC BY 4.0.
+
+
 I tre feed sopra servono a verificare che l'installazione funzioni: sono
 notizie generaliste, non bandi. Per un digest utile aggiungi portali che
 pubblicano avvisi. Questi rispondono e hanno item correnti che parlano di

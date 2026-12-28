@@ -1,0 +1,41 @@
+# Sentinel Digest - profilo "bandi-italia" sulla fonte open data Incentivi Italia.
+#
+# Sostituisce il vecchio profilo basato su incentivi.gov.it, che dal 3/11/2026
+# reindirizza al nuovo portale Incentivi Italia (incentivitalia.gov.it) e non
+# espone piu' l'endpoint Solr storico.
+#
+# Fonte: https://www.incentivitalia.gov.it/open-data/incentivi/OpenData_Incentivi.json
+# Licenza: CC BY 4.0 (open data MIMIT / Invitalia). Attribuzione: "Ministero
+# delle Imprese e del Made in Italy - Sistema Incentivi Italia".
+# Verificato il 28/12/2026: HTTP 200, ~30 MB, 6.305 record, 561 aperti in corso.
+
+profile: bandi-italia
+base_url: "https://example.invalid"
+store:
+  path: data/bandi-italia.db
+sources:
+  - name: "incentivitalia-open-data"
+    kind: incentivitalia
+    url: "https://www.incentivitalia.gov.it/open-data/incentivi/OpenData_Incentivi.json"
+    cache_path: data/cache/OpenData_Incentivi.json
+    cache_ttl_hours: 12
+    only_open: true
+    timeout: 180
+filter:
+  include_logic: any
+  include:
+    - "fondo perduto"
+    - "contributo"
+    - "incentivo"
+    - "agevolazione"
+    - "finanziamento"
+  exclude:
+    - "graduatoria"
+    - "esito"
+  min_score: 1
+digest:
+  max_items: 40
+  send_empty: false
+notify:
+  - kind: folder
+    path: out
