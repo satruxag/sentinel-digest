@@ -127,6 +127,85 @@ def test_render_html_html_struttura_e_stato_vuoto():
     assert "Nessuna nuova segnalazione" in empty
 
 
+# --- controllo dei caratteri di controllo nel digest -------------------------
+# Titoli e sommari sono dato non fidato (feed RSS, open data MIMIT): contengono
+# CR/LF e tab. Se arrivano cosi' al digest, una "segnalazione" diventa tre righe
+# nel file di testo e il titolo nel documento HTML spezza il markup.
+# Rilevato su dati reali: 4 record del dataset incentivi con "\r\n\t" dentro
+# "Codici_ATECO" finivano in out/bandi-pmi-latest.txt.
+
+
+def _sporca(**kw) -> Match:
+    base = dict(
+        source="incentivi-italia",
+        title="Bando FESR Liguria",
+        url="https://example.test/bando",
+        summary="",
+    )
+    base.update(kw)
+    return Match(item=Item(**base), score=2.0, hits=["bando"])
+
+
+def test_render_text_titolo_con_newline_non_spezza_la_segnalazione():
+    out = render_text([_sporca(title="Bando FESR Liguria\nincentivi per PMI")], "p", T0)
+    assert "Bando FESR Liguria incentivi per PMI" in out
+    assert "Bando FESR Liguria\nincentivi" not in out
+    # una segnalazione = una riga di titolo: il conteggio delle righe non mente
+    assert len([line for line in out.split("\n") if line.startswith("1. ")]) == 1
+
+
+def test_render_text_sommario_con_cr_tab_resta_una_riga():
+    out = render_text(
+        [_sporca(summary="ATECO: settori\r\n  \t- siderurgia;\r\n  \t- carbone;")],
+        "p",
+        T0,
+    )
+    assert "\r" not in out and "\t" not in out
+    assert "ATECO: settori - siderurgia; - carbone;" in out
+
+
+def test_render_html_titolo_con_newline_non_inietta_righe():
+    out = render_html([_sporca(title="Bando <PMI>\nseconda riga")], "p", T0)
+    assert "\nseconda riga" not in out
+    assert "&lt;PMI&gt; seconda riga" in out, "escape e appiattimento devono coesistere"
+
+
+def test_render_html_sommario_con_cr_non_lascia_caratteri_invisibili():
+    out = render_html([_sporca(summary="riga1\r\n\triga2")], "p", T0)
+    assert "\r" not in out and "\t" not in out
+    assert "riga1 riga2" in out
+
+
+# --- incentivitalia: i campi del dataset vanno appiattiti --------------------
+
+
+def test_incentivitalia_text_appiattisce_cr_e_tab():
+    from sentinel_digest.sources.incentivitalia import _text
+
+    assert _text("a\r\n\tb") == "a b"
+    assert _text(["x\r\n", "  y\t"]) == "x, y"
+    assert _text(None) == ""
+
+
+def test_incentivitalia_item_reale_non_ha_caratteri_di_controllo():
+    """I campi del dataset reale, letti da _rows, non portano CR/LF/tab."""
+    from sentinel_digest.sources.incentivitalia import _rows, _text
+
+    payload = [
+        {
+            "ID_Incentivo": "1",
+            "Titolo": "Macchinari innovativi - Nuovo Bando",
+            "Descrizione": "descrizione",
+            "Codici_ATECO": "Tutti i settori\r\n  \t- siderurgia;\r\n  \t- carbone;",
+            "Link_istituzionale": "https://example.test/i/1",
+        }
+    ]
+    riga = _rows(payload)[0]
+    for campo in ("Titolo", "Descrizione", "Codici_ATECO"):
+        valore = _text(riga.get(campo))
+        assert "\r" not in valore and "\n" not in valore and "\t" not in valore
+
+
 # --- notify: spezzatura del digest per i canali con limite di lunghezza ------
 # Telegram rifiuta i messaggi oltre ~4096 char con "message is too long": se il
 # digest non viene spezzato la notifica fallisce in silenzio per l'utente.

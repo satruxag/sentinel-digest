@@ -16,6 +16,7 @@ giorno (vedi `cache_ttl_hours`).
 from __future__ import annotations
 
 import json
+import re
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -38,6 +39,15 @@ def _rows(payload: object) -> list[dict]:
     return []
 
 
+# Il dataset open data contiene testo formattato per la pagina web: alcuni campi
+# arrivano con CR/LF e tab di allineamento dentro il valore (rilevato su 4 record
+# del digest: "Codici_ATECO" con elenchi puntati "\r\n  \t- settore"). Il campo
+# finisce in una riga sola del digest, quindi va appiattito qui: se lo lascio
+# passare, il digest esce con righe spezzate a meta' e un carattere invisibile
+# dopo ogni titolo (il file aperto in Windows mostra "Codici_ATECO: ..." a capo).
+_WS_RE = re.compile(r"\s+")
+
+
 def _text(value: object, dedupe: bool = False) -> str:
     if value is None:
         return ""
@@ -48,7 +58,7 @@ def _text(value: object, dedupe: bool = False) -> str:
     if dedupe:
         seen: set[str] = set()
         parts = [p for p in parts if not (p.lower() in seen or seen.add(p.lower()))]
-    return ", ".join(parts)
+    return _WS_RE.sub(" ", ", ".join(parts)).strip()
 
 
 def _day(value: object) -> datetime | None:

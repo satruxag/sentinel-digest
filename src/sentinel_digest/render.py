@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from datetime import datetime
 
 from .filtering import Match
@@ -14,6 +15,21 @@ def _fmt_date(item) -> str:
     return item.published.strftime("%d/%m/%Y")
 
 
+_WS_RE = re.compile(r"\s+")
+
+
+def _one_line(value: str) -> str:
+    """Riduce a una riga sola: il testo di una fonte e' dato non fidato.
+
+    Titoli e sommari arrivano da feed RSS e da open data: possono contenere
+    newline, CR e tab che spezzano le righe del digest (una segnalazione
+    diventa tre righe) e iniettano markup se finiscono in un titolo.
+    Anche il file HTML generato va tenuto a una riga per record: chi lo
+    consuma a valle lo delimita per newline.
+    """
+    return _WS_RE.sub(" ", value or "").strip()
+
+
 def render_text(matches: list[Match], profile: str, generated: datetime, base_url: str = "") -> str:
     lines = [
         f"DIGEST {profile.upper()} - {generated.strftime('%d/%m/%Y %H:%M')}",
@@ -23,13 +39,13 @@ def render_text(matches: list[Match], profile: str, generated: datetime, base_ur
     ]
     for i, m in enumerate(matches, 1):
         it = m.item
-        lines.append(f"{i}. {it.title}")
+        lines.append(f"{i}. {_one_line(it.title)}")
         meta = [it.source, _fmt_date(it)]
         if it.region:
-            meta.append(it.region)
+            meta.append(_one_line(it.region))
         lines.append("   " + " | ".join(meta))
         if it.summary:
-            lines.append("   " + it.summary[:300])
+            lines.append("   " + _one_line(it.summary[:300]))
         lines.append(f"   {it.url}")
         if m.hits:
             lines.append(f"   match: {', '.join(m.hits[:8])}")
@@ -44,11 +60,13 @@ def render_html(matches: list[Match], profile: str, generated: datetime, base_ur
     for m in matches:
         it = m.item
         meta = " · ".join(
-            x for x in [html.escape(it.source), _fmt_date(it), html.escape(it.region or "")] if x
+            x
+            for x in [html.escape(_one_line(it.source)), _fmt_date(it), html.escape(_one_line(it.region))]
+            if x
         )
         summary = (
             f'<p style="margin:6px 0 0;color:#444;font-size:14px;line-height:1.45">'
-            f"{html.escape(it.summary[:400])}</p>"
+            f"{html.escape(_one_line(it.summary[:400]))}</p>"
             if it.summary
             else ""
         )
@@ -66,7 +84,7 @@ def render_html(matches: list[Match], profile: str, generated: datetime, base_ur
             f"""
         <tr><td style="padding:14px 16px;border-bottom:1px solid #e6e6e6">
           <a href="{html.escape(it.url)}" style="color:#0b5ed7;font-weight:600;font-size:16px;
-             text-decoration:none;line-height:1.3">{html.escape(it.title)}</a>
+             text-decoration:none;line-height:1.3">{html.escape(_one_line(it.title))}</a>
           <div style="margin-top:4px;font-size:12px;color:#777">{meta}</div>
           {summary}{hits}
         </td></tr>"""

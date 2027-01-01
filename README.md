@@ -4,11 +4,18 @@
 
 ```
 sentinel-digest -c config/config.yaml run
-profilo=bandi-pmi scaricati=72 filtrati=0 nuovi=0 notificati=0 errori=0
+profilo=bandi-pmi scaricati=30 filtrati=1 nuovi=0 notificati=0 errori=0
 ```
 
-(Output di una run vera sulle fonti di esempio, 13/11/2026. `filtrati=0` è
-normale con le fonti di esempio: sono notizie generaliste, non bandi — vedi
+(Output di una run vera sulle fonti di esempio, 01/01/2027. **Il conteggio
+`scaricati=` cambia ogni giorno**: i tre feed di esempio pubblicano una finestra
+mobile di notizie — misurati 72 item il 13/11/2026, 54 il 31/12, 30 l'01/01/2027,
+con `limit: 50` per fonte. Misurato oggi, fonte per fonte:
+Unioncamere 10, ANSA 8, Il Sole 24 Ore 12. Nessuno di questi numeri e' un
+problema: la finestra dei feed si allunga e si accorcia da sola.
+
+`filtrati` oscilla per lo stesso motivo: è il numero di titoli che passano le
+keyword, quindi può passare da 0 a 2-3 senza che tu cambi niente — vedi
 [La trappola numero uno](#la-trappola-numero-uno-fonti-vive-filtro-che-non-pesca).
 Per una run che notifica qualcosa aggiungi le fonti della sezione
 [Fonti che pubblicano bandi](#fonti-che-pubblicano-bandi-non-solo-notizie).)
@@ -62,8 +69,9 @@ Il container esegue la run ogni 24 ore. I digest finiscono in `./out/`.
 >   sentinel-digest:latest -c 'rm -f /app/data/bandi-pmi.db*'
 > ```
 >
-> (verificato: dopo la rimozione la run dentro il container torna
-> `scaricati=72 ... errori=0`). Se invece vuoi usare solo Docker, non toccare
+> (verificato il 20/11/2026: dopo la rimozione la run dentro il container torna
+> a girare con `... errori=0`; lì il valore era `scaricati=72`, oggi sarebbe un
+> altro — vedi la nota sull'output in cima al README). Se invece vuoi usare solo Docker, non toccare
 > `data/` dal host: con il volume scritto dal solo container le run ripetute
 > funzionano.
 
@@ -188,16 +196,23 @@ ritrovi un indirizzo di posta notificato come se fosse un bando.
 
 I feed di notizie generaliste (`ANSA Economia`, `Il Sole 24 Ore`) sono ottimi
 per provare l'installazione, ma non pubblicano bandi: con le keyword di esempio
-pescano **0 item su 72** (misurato il 13/11/2026), e il conteggio dipende dai
-titoli del giorno — puo' passare da 0 a 2-3 senza che tu cambi niente.
+pescano **0 o 1 item su ~30-72** (misurato il 13/11/2026 e di nuovo l'01/01/2027),
+e il conteggio dipende dai titoli del giorno — puo' passare da 0 a 2-3 senza che
+tu cambi niente.
 In quel caso la run non da' errore: risponde `filtrati=0` e non notifica niente,
 che per chi ha appena installato e' indistinguibile da "il prodotto non funziona".
 
 Per questo `doctor` ora scarica gli item reali e conta quanti passano il filtro:
 
 ```
-prova reale: 72 item scaricati adesso, 0 passano il filtro
-  include=5 exclude=1 min_score=1 max_age_days=45
+prova reale: 30 item scaricati adesso, 1 passano il filtro
+  include=9 exclude=3 min_score=1 max_age_days=45
+```
+
+Lo stesso comando con una finestra piu' magra puo' chiudere cosi' (misurato il
+13/11/2026, quando i feed servivano 72 item):
+
+```
 [FAIL] il filtro non pesca nessuno dei 72 item scaricati adesso: con questa
        config la run notificherebbe zero. Rilassa le keyword di include
        (o abbassa min_score).
@@ -213,11 +228,17 @@ Per un digest di bandi vero, aggiungi fonti che pubblicano bandi
 ## Fonti verificate
 
 Gli endpoint in `examples/config.example.yaml` sono testati e funzionanti
-(ultima verifica: 13/11/2026, con `sentinel-digest test`):
+(ultima verifica: **01/01/2027**, con `sentinel-digest test` — i tre feed
+rispondono e sono stati ricontrollati uno per uno):
 
-- **Unioncamere** — `https://www.unioncamere.gov.it/rss`
-- **ANSA Economia** — `https://www.ansa.it/sito/notizie/economia/economia_rss.xml`
-- **Il Sole 24 Ore** — `https://www.ilsole24ore.com/rss/italia.xml`
+- **Unioncamere** — `https://www.unioncamere.gov.it/rss` — 10 item
+- **ANSA Economia** — `https://www.ansa.it/sito/notizie/economia/economia_rss.xml` — 8 item
+- **Il Sole 24 Ore** — `https://www.ilsole24ore.com/rss/italia.xml` — 12 item
+
+Il numero di item dipende dalla finestra del feed in quel momento: lo stesso
+`sentinel-digest test` che oggi riporta 10/8/12 ne riportava 72 in totale il
+13/11/2026. Che la fonte risponda e che il parser la legga è la cosa stabile;
+quanti item contiene, no.
 
 ### Fonti che pubblicano bandi (non solo notizie)
 
@@ -238,6 +259,20 @@ sources:
 
 Verificato il 28/12/2026: **HTTP 200**, **30,5 MB**, **6.305 record**, **561
 incentivi aperti**, **265 in scadenza entro 90 giorni**, 21 regioni coperte.
+**Ricontrollato l'01/01/2027** (stesso endpoint, stesso HEAD `200` e stessi
+30.772.855 byte): **6.343 record**, **390 incentivi aperti**, **85 in scadenza
+entro 90 giorni**, **41 regioni** distinte con dati.
+
+I due conteggi non sono in contraddizione e vale la pena capire perché: il
+catalogo è vivo, quindi `record` e `aperti` si muovono. Il calo degli "aperti"
+(561 -> 390) è in gran parte di calendario — a cavallo di Capodanno scadono i
+bandi con finestra annuale — mentre le "regioni" salgono da 21 a 41 perché il
+campo `Regioni` è pieno solo per una parte dei record: contarlo su tutti i record
+ne fa emergere più di quanti ne avesse la selezione del 28/12. Per la stessa
+ragione **non fidarti del campo `Regioni` come filtro geografico**: nel dataset
+238 record non hanno `Data_chiusura` (bandi a sportello, senza scadenza) e 12
+hanno una chiusura già passata pur essendo presenti nell'elenco. Una fonte open
+data va rigiudicata con i tuoi occhi, non con i numeri di un altro giorno.
 Campi utili: `Titolo`, `Descrizione`, `Data_apertura`, `Data_chiusura`,
 `Regioni`, `Codici_ATECO`, `Soggetto_Concedente`, `Stanziamento_incentivo`,
 `Costi_Ammessi`, `Link_istituzionale`, `Gazzetta_ufficiale`.
@@ -259,16 +294,32 @@ pubblicano avvisi. Questi rispondono e hanno item correnti che parlano di
 bandi (verificati il 13/11/2026, conteggio della parola "bando" nei *titoli*
 degli item del momento):
 
-- ~~Fondazione Cariplo~~ — `https://www.fondazionecariplo.it/feed` — **NON più utilizzabile**: dal
-  13/11/2026 risponde **403** con la pagina di challenge Cloudflare ("Just a moment..."), anche
-  con lo User-Agent della CLI. La fonte viene scartata senza rompere la run.
-- **Fondazione con il Sud** — `https://www.fondazioneconilsud.it/rss/` — 10 item, 2 titoli con "bando"
-- **Federculture** — `https://www.federculture.it/feed` — 10 item, 2 titoli con "bando" (bollettino bandi)
+- **Fondazione Cariplo** — `https://www.fondazionecariplo.it/feed` — **ATTENZIONE,
+  la schermata Cloudflare e' intermittente**: il 13/11/2026 rispondeva **403** con la
+  pagina di challenge ("Just a moment..."), anche con lo User-Agent della CLI; il
+  31/12/2026 l'avevo data per scartata, ma il **01/01/2027 la stessa fonte ha
+  risposto 10 item, 3 con "bando"**. Se il tuo IP e' in penalita' o il sito alza
+  il livello di challenge, ricompare il 403: non dipende dalla config. La fonte
+  viene scartata senza rompere la run, ma **non contare su di lei** e non
+  dedurne che la lista qui sotto e' stabile.
+- **Fondazione con il Sud** — `https://www.fondazioneconilsud.it/rss/` — 10 item, 2 titoli con "bando" (ricontrollato l'01/01/2027: 10 item, 2 con "bando")
+- **Federculture** — `https://www.federculture.it/feed` — 10 item, 2 titoli con "bando" (bollettino bandi). Ricontrollato l'01/01/2027: 10 item ma **0 titoli con "bando"** — la finestra del feed scivola, e il conteggio del 13/11 era un'istantanea, non una proprietà della fonte
 - **Fondazione CRC** — `https://www.fondazionecrc.it/feed` — 12 item, 0 titoli con "bando": pubblica ricerca e fondi europei, non bandi
 
-Verificati uno per uno il 13/11/2026. Contano solo quelli che mettono il
-bando nel titolo: con Cariplo e CRC fuori gioco, di questa lista solo
-Fondazione con il Sud e Federculture portano bandi nel titolo.
+Verificati uno per uno il 13/11/2026 e ricontrollati l'01/01/2027. Contano solo
+quelli che mettono il bando nel titolo, e quel conteggio e' una fotografia del
+giorno: di questa lista **Fondazione con il Sud** e' l'unica che ha confermato
+bando nei titoli anche al secondo controllo; Federculture e CRC oggi ne
+mostrano 0. Aggiungi una fonte per la sua natura (bollettino di bandi,
+indice di avvisi), non per il numero di "bando" contati un giorno.
+
+Metti in conto che le date di un open data pubblico **non sono affidabili come
+sembrano**: nel catalogo MIMIT, dei 6.343 record, 39 non hanno `Data_apertura` e
+238 non hanno `Data_chiusura` (sono bandi a sportello, aperti fino a
+esaurimento fondi — non è un errore del file), e 27 hanno un'apertura **nel
+futuro**, quindi non sono ancora bandi aperti. Filtrare con `only_open: true` li
+esclude tutti e va bene, ma se ti servono anche i bandi a sportello lo vedi
+subito dai campi mancanti invece di aspettarti una notifica che non arriverà.
 
 Verifica i titoli con `sentinel-digest test` prima di aggiungerli: molti
 portali PA espongono `/rss` che risponde **HTTP 200 con una pagina HTML**,

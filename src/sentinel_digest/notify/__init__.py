@@ -310,7 +310,17 @@ class WebhookNotifier(Notifier):
                 payload = {"content": chunk}
             elif self.format == "telegram":
                 if not self.chat_id:
-                    raise ValueError("webhook telegram: manca chat_id")
+                    # `format` non dichiarato -> "telegram": un webhook generico
+                    # dichiarato senza format finiva qui con l'errore "manca
+                    # chat_id" e nessuna indicazione su cosa fare (verificato il
+                    # 01/01/2027 su installazione pulita). Il nome del campo da
+                    # aggiungere, o il valore alternativo, vanno detti.
+                    raise ValueError(
+                        "nota webhook: 'format' non e' dichiarato, quindi vale "
+                        "'telegram' (il default), ma il campo 'chat_id' manca. "
+                        "Aggiungi chat_id alla voce, oppure dichiara il formato:\n"
+                        "    format: generic   # payload {profile,text,items}"
+                    )
                 payload = {
                     "chat_id": self.chat_id,
                     "text": chunk,

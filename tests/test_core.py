@@ -442,6 +442,61 @@ def test_webhook_con_token_non_esportato_nomina_la_variabile(monkeypatch):
         })
     assert "SENTINEL_TG_TOKEN" in str(exc.value)
 
+def test_webhook_senza_format_dice_cosa_fare_non_solo_chat_id():
+    """Un webhook generico senza `format` cade nel ramo telegram.
+
+    Il default e' `telegram`, quindi manca `chat_id` e l'errore era il
+    secco "webhook telegram: manca chat_id": chi ha appena installato e ha
+    scritto un webhook generico non sa se ha sbagliato l'URL, il campo o
+    il formato (misurato il 01/01/2027 su installazione pulita: la run
+    rispondeva `notificati=1 errori=1` senza indicare il rimedio).
+    """
+    from sentinel_digest.notify import WebhookNotifier
+
+    n = WebhookNotifier({"kind": "webhook", "url": "http://127.0.0.1:9/hook"})
+    assert n.format == "telegram"
+    with pytest.raises(ValueError) as exc:
+        n.send("p", [], None, "", "testo")
+    msg = str(exc.value)
+    assert "chat_id" in msg, "deve nominare il campo mancante"
+    assert "format: generic" in msg, "deve indicare l'alternativa"
+
+
+def test_webhook_format_generic_invia_senza_chat_id():
+    """Con `format: generic` non serve chat_id: payload documentato."""
+    import json
+    from sentinel_digest.notify import WebhookNotifier
+
+    visto = {}
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        visto["body"] = json.loads(req.data.decode("utf-8"))
+        visto["url"] = req.full_url
+        return _Resp()
+
+    import sentinel_digest.notify as mod
+
+    n = WebhookNotifier({"kind": "webhook", "format": "generic", "url": "http://x.test/hook"})
+    orig = mod.urllib.request.urlopen
+    mod.urllib.request.urlopen = fake_urlopen
+    try:
+        assert n.send("bandi-pmi", [], None, "", "testo") is True
+    finally:
+        mod.urllib.request.urlopen = orig
+    assert visto["body"]["text"] == "testo"
+    assert visto["body"]["profile"] == "bandi-pmi"
+    assert "chat_id" not in visto["body"]
+
+
 def test_doctor_vede_le_credenziali_non_risolte(monkeypatch):
     """Il doctor deve dirlo PRIMA della prima run, e senza effetti collaterali."""
     from sentinel_digest.notify import check_notifier
